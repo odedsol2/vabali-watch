@@ -258,7 +258,7 @@ def main() -> int:
             finally:
                 save_state(state)
 
-        if event != "schedule":           # manual "normal" run: one check now
+        if event != "schedule" and mode != "timer":   # manual run: one check now
             do_check()
             return 0
 
