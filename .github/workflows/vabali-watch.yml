@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check Vabali (read-only)
-        run: python3 watch.py
+        run: python3 .github/workflows/watch.py
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           MODE: ${{ inputs.mode || 'normal' }}
