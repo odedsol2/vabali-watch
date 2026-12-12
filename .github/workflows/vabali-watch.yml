@@ -26,9 +26,25 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - name: Load memory from previous runs
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: vabali-state-${{ github.run_id }}
+          restore-keys: vabali-state-
+
       - name: Check Vabali (read-only)
         run: python3 .github/workflows/watch.py
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           MODE: ${{ inputs.mode || 'normal' }}
           EVENT: ${{ github.event_name }}
+          STATE_FILE: state.json
+
+      - name: Save memory for next runs
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: vabali-state-${{ github.run_id }}-${{ github.run_attempt }}
