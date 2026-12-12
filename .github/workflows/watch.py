@@ -10,6 +10,7 @@ Environment variables (set by the GitHub workflow):
   NTFY_TOPIC  secret ntfy topic name (required)
   MODE        normal | test-open | test-fail   (default: normal)
   EVENT       GitHub event name: schedule | workflow_dispatch
+  STATE_FILE  memory file kept between runs via GitHub cache (default state.json)
 """
 
 import json
@@ -59,11 +60,6 @@ def now_berlin() -> datetime:
 
 def fmt(dt: datetime) -> str:
     return dt.strftime("%a %d %b %H:%M") + " (Berlin)"
-
-
-def short_date(iso: str) -> str:
-    d = datetime.strptime(iso, "%Y-%m-%d")
-    return f"{d.day} {d.strftime('%b')}"
 
 
 def allowed(mark: datetime) -> bool:
@@ -133,8 +129,43 @@ def open_slots(times: dict) -> list[tuple[str, int]]:
     return sorted(result)
 
 
+# ---------------------------------------------------------------- messages
+FIRST_MSG = ("Found an earlier Vabali slot: {date}, {time}.\n"
+             "If it works for you, book it before it's gone \U0001F618\n"
+             "{link}")
+FOLLOW_MSG = ("Another earlier Vabali slot: {date}, {time}.\n"
+              "{link}")
+REMIND_EVERY = timedelta(minutes=29)   # ~30 min; 1 min slack for timing jitter
+MAX_PUSHES_PER_CHECK = 5               # the rest follow on the next check
+STATE_FILE = os.environ.get("STATE_FILE", "state.json")
+
+
+def load_state() -> dict:
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict):
+            st.setdefault("first_sent", False)
+            st.setdefault("last_alert", {})
+            return st
+    except (OSError, ValueError):
+        pass
+    return {"first_sent": False, "last_alert": {}}
+
+
+def save_state(st: dict) -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1)
+
+
+def dmy(iso: str) -> str:
+    d = datetime.strptime(iso, "%Y-%m-%d")
+    return f"{d.day:02d}/{d.month:02d}"
+
+
 # ---------------------------------------------------------------- one check
-def check(topic: str, date: str, test: bool) -> None:
+def check(topic: str, date: str, state: dict, test: bool) -> None:
+    """state: {"first_sent": bool, "last_alert": {"HH:MM": iso-time}} - updated in place."""
     prefix = "[TEST] " if test else ""
     checked_at = now_berlin()
     print(f"Checking {date} for {PEOPLE} people at {fmt(checked_at)}")
@@ -158,19 +189,40 @@ def check(topic: str, date: str, test: bool) -> None:
 
     slots = open_slots(times)
     link = BOOKING_URL.format(date=date)
-    if slots:
-        lines = "\n".join(f"{t}  -  {n} places" for t, n in slots)
-        body = (f"Open entry times ({PEOPLE} people):\n{lines}\n\n"
-                f"Checked: {fmt(checked_at)}\nBook: {link}")
-        push(topic, f"{prefix}Vabali slot open! {short_date(date)}", body,
-             priority="high", tags="hot_springs,tada", click=link)
-    elif test:
-        push(topic, "[TEST] Vabali watch OK - no slots on test date",
-             f"The API answered, but {date} had no open {SLOT_FROM}-{SLOT_TO} "
-             f"slots for {PEOPLE}.\nChecked: {fmt(checked_at)}",
-             priority="default", tags="white_check_mark")
-    else:
+    last = state["last_alert"]
+
+    # Times that closed are forgotten, so a reopening alerts right away.
+    for t in list(last):
+        if t not in dict(slots):
+            del last[t]
+
+    if not slots:
         print(f"No open slots {SLOT_FROM}-{SLOT_TO}. No push.")
+        if test:
+            push(topic, "[TEST] Vabali watch OK - no slots on test date",
+                 f"The API answered, but {date} had no open {SLOT_FROM}-{SLOT_TO} "
+                 f"slots for {PEOPLE}.\nChecked: {fmt(checked_at)}",
+                 priority="default", tags="white_check_mark")
+        return
+
+    pushed = 0
+    for t, n in slots:
+        prev = last.get(t)
+        if prev and checked_at - datetime.fromisoformat(prev) < REMIND_EVERY:
+            print(f"{t} still open ({n}), alerted at {prev[11:16]} - no repeat yet")
+            continue
+        if pushed >= MAX_PUSHES_PER_CHECK:
+            print(f"{t} open ({n}) - over {MAX_PUSHES_PER_CHECK} pushes, next check")
+            continue
+        template = FOLLOW_MSG if state["first_sent"] else FIRST_MSG
+        body = template.format(date=dmy(date), time=t, link=link)
+        places = "1 place" if n == 1 else f"{n} places"
+        title = (f"{prefix}Vabali {dmy(date)} {t} \u00b7 {places} "
+                 f"\u00b7 checked {checked_at.strftime('%H:%M')}")
+        push(topic, title, body, priority="high", tags="hot_springs", click=link)
+        state["first_sent"] = True
+        last[t] = checked_at.isoformat()
+        pushed += 1
 
 
 # ---------------------------------------------------------------- main
@@ -188,8 +240,8 @@ def main() -> int:
                  f"Simulated failure (test-fail mode).\nChecked: {fmt(now_berlin())}",
                  priority="default", tags="warning")
             return 0
-        if mode == "test-open":
-            check(topic, TEST_DATE, test=True)
+        if mode == "test-open":           # fresh, unsaved memory for tests
+            check(topic, TEST_DATE, {"first_sent": False, "last_alert": {}}, test=True)
             return 0
 
         now = now_berlin()
@@ -197,8 +249,17 @@ def main() -> int:
             print(f"After {STOP_AFTER} Berlin - watch is over, doing nothing.")
             return 0
 
+        state = load_state()
+        print(f"Memory: first_sent={state['first_sent']}, open alerts={state['last_alert']}")
+
+        def do_check():
+            try:
+                check(topic, WATCH_DATE, state, test=False)
+            finally:
+                save_state(state)
+
         if event != "schedule":           # manual "normal" run: one check now
-            check(topic, WATCH_DATE, test=False)
+            do_check()
             return 0
 
         # Scheduled run: check on the round 5-minute marks of this quarter-hour.
@@ -207,7 +268,7 @@ def main() -> int:
         latest_passed = max(m for m in marks if m <= now)
 
         if allowed(latest_passed):
-            check(topic, WATCH_DATE, test=False)      # check right away
+            do_check()                                 # check right away
         for mark in marks:
             if mark <= now or not allowed(mark):
                 continue
@@ -215,7 +276,7 @@ def main() -> int:
             if wait > 0:
                 print(f"Waiting {int(wait)} s until {mark.strftime('%H:%M')}")
                 time.sleep(wait)
-            check(topic, WATCH_DATE, test=False)
+            do_check()
         return 0
 
     except Exception as e:                 # ntfy itself failed, etc.
