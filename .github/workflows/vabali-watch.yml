@@ -10,7 +10,7 @@ on:
       mode:
         description: 'normal = real check | test-open = test date with openings | test-fail = fake failure push'
         type: choice
-        options: [normal, test-open, test-fail]
+        options: [normal, test-open, test-fail, timer]
         default: normal
 
 permissions:
