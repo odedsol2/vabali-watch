@@ -30,10 +30,10 @@ TEST_DATE = "2027-01-12"       # a date known to have openings (test-open mode)
 PEOPLE = 2
 ARTIKEL_ID = 2948
 SLOT_FROM, SLOT_TO = "08:00", "15:00"   # entry times to watch, inclusive
-ACTIVE_FROM, ACTIVE_TO = "08:00", "23:00"  # only check during these Berlin hours
+ACTIVE_FROM, ACTIVE_TO = "08:00", "02:00"  # Berlin hours to check; may run past midnight
 STOP_AFTER = "2026-12-15 09:00"         # Berlin time; nothing runs after this
-STEP_MIN = 5                            # minutes between checks
-CHECKS_PER_RUN = 3                      # GitHub starts a run every 15 min
+STEP_MIN = 1                            # minutes between checks
+CHECKS_PER_RUN = 14                      # GitHub starts a run every 15 min
 
 API_URL = (
     "https://ecom.vs.sparkleapp.sparkle.plus//proxy.php"
@@ -65,7 +65,11 @@ def fmt(dt: datetime) -> str:
 def allowed(mark: datetime) -> bool:
     """Is a check at this Berlin time inside the active window and before the stop?"""
     hhmm = mark.strftime("%H:%M")
-    return mark <= STOP_AT and ACTIVE_FROM <= hhmm <= ACTIVE_TO
+    if ACTIVE_FROM <= ACTIVE_TO:
+        in_window = ACTIVE_FROM <= hhmm <= ACTIVE_TO
+    else:                                  # window runs past midnight
+        in_window = hhmm >= ACTIVE_FROM or hhmm <= ACTIVE_TO
+    return mark <= STOP_AT and in_window
 
 
 def push(topic: str, title: str, body: str, priority: str, tags: str,
@@ -130,11 +134,8 @@ def open_slots(times: dict) -> list[tuple[str, int]]:
 
 
 # ---------------------------------------------------------------- messages
-FIRST_MSG = ("Found an earlier Vabali slot: {date}, {time}.\n"
-             "If it works for you, book it before it's gone \U0001F618\n"
-             "{link}")
-FOLLOW_MSG = ("Another earlier Vabali slot: {date}, {time}.\n"
-              "{link}")
+FIRST_MSG = "Earlier Vabali slot open: {date}, {time}. Tap to book."
+FOLLOW_MSG = FIRST_MSG
 REMIND_EVERY = timedelta(minutes=29)   # ~30 min; 1 min slack for timing jitter
 MAX_PUSHES_PER_CHECK = 5               # the rest follow on the next check
 STATE_FILE = os.environ.get("STATE_FILE", "state.json")
